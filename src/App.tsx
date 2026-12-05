@@ -115,6 +115,31 @@ type StockTransaction = {
   instrument_id: number;
   instrument_name: string;
 };
+
+function closingSalePricesByPurchase(transactions: StockTransaction[]) {
+  const closingSalePriceByPurchase = new Map<number, number>();
+  const nextSalePriceByInstrument = new Map<number, number>();
+  const newestFirst = [...transactions].sort((left, right) =>
+    right.trade_date.localeCompare(left.trade_date) || right.id - left.id,
+  );
+
+  for (const transaction of newestFirst) {
+    const price = transaction.price_minor / transaction.price_scale;
+    if (transaction.side === "sell") {
+      nextSalePriceByInstrument.set(transaction.instrument_id, price);
+      continue;
+    }
+
+    const closingSalePrice = nextSalePriceByInstrument.get(
+      transaction.instrument_id,
+    );
+    if (closingSalePrice != null) {
+      closingSalePriceByPurchase.set(transaction.id, closingSalePrice);
+    }
+  }
+
+  return closingSalePriceByPurchase;
+}
 type StockSortKey =
   | "name"
   | "symbol"
@@ -3030,6 +3055,7 @@ function Stocks({
       return [item.id, price > 0 ? price : null] as const;
     }),
   );
+  const closingSalePrices = closingSalePricesByPurchase(transactions);
   const stockRows = state.items
     .map((item) => {
       const info = byId.get(item.id);
@@ -3577,17 +3603,19 @@ function Stocks({
             <tbody>
               {transactions.map((item) => {
                 const purchasePrice = item.price_minor / item.price_scale;
-                const quote = currentStockPrices.get(item.instrument_id);
+                const closingSalePrice = closingSalePrices.get(item.id);
+                const valuationPrice =
+                  closingSalePrice ?? currentStockPrices.get(item.instrument_id);
                 const showsAbsoluteReturn =
                   (item.kind === "A" || item.kind === "R") &&
                   item.units > 0 &&
-                  quote != null;
+                  valuationPrice != null;
                 const absoluteReturn = showsAbsoluteReturn
-                  ? item.units * (quote - purchasePrice)
+                  ? item.units * (valuationPrice - purchasePrice)
                   : null;
                 const percentageReturn =
                   showsAbsoluteReturn && purchasePrice > 0
-                    ? quote / purchasePrice - 1
+                    ? valuationPrice / purchasePrice - 1
                     : null;
                 const returnTone =
                   absoluteReturn == null
