@@ -275,6 +275,19 @@ const titles: Record<View, string> = {
   markets: "Mercados",
 };
 
+type SummaryDraft = Partial<Record<"current" | "savings" | "pias" | "notes", string>>;
+
+function summaryAmount(value?: string) {
+  if (value === undefined) return undefined;
+  const raw = value.trim();
+  const amount = /^-?\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(raw)
+    ? raw.replaceAll(".", "")
+    : raw;
+  if (!/^-?\d+(?:[.,]\d{1,2})?$/.test(amount) || !Number.isSafeInteger(toCents(amount)))
+    throw new Error("Introduce un importe válido con hasta dos decimales.");
+  return toCents(amount);
+}
+
 function App() {
   const [auth, setAuth] = useState({
     loading: true,
@@ -284,14 +297,29 @@ function App() {
   const [pin, setPin] = useState("");
   const [periods, setPeriods] = useState<Period[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [drafts, setDrafts] = useState<Record<number, SummaryDraft>>({});
+  const [savingId, setSavingId] = useState<number | null>(null);
+  const hasDrafts = Object.keys(drafts).length > 0;
+  useEffect(() => {
+    if (!hasDrafts) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasDrafts]);
   const [view, setView] = useState<View>("summary");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const loadSummary = useCallback(async () => {
-    const data = await api<{ periods: Period[] }>("/api/summary");
+  const refreshPeriods = useCallback(async () => {
+    const data = await api<{ periods: Period[] }>("/api/summary", { cache: "no-store" });
+    if (!Array.isArray(data.periods)) throw new Error("No se pudo leer el resumen.");
     setPeriods(data.periods);
     setSelectedId((current) => current ?? data.periods.at(-1)?.id ?? null);
+    return data.periods;
   }, []);
+  const loadSummary = useCallback(async () => { await refreshPeriods(); }, [refreshPeriods]);
   useEffect(() => {
     api<{ protected: boolean; authenticated: boolean }>("/api/auth/status")
       .then((result) => {
@@ -331,6 +359,40 @@ function App() {
       />
     );
   const selected = periods.find((period) => period.id === selectedId) ?? null;
+  const clearDraft = (id: number) => {
+    setDrafts((all) => {
+      const next = { ...all };
+      delete next[id];
+      return next;
+    });
+  };
+  const saveSummary = async (period: Period) => {
+    const draft = drafts[period.id] ?? {};
+    setSavingId(period.id);
+    setError("");
+    try {
+      const currentAccountCents = summaryAmount(draft.current);
+      const savingsAccountCents = summaryAmount(draft.savings);
+      const piasCents = summaryAmount(draft.pias);
+      const notes = draft.notes === "" ? null : draft.notes;
+      await api(`/api/periods/${period.id}/summary`, {
+        method: "PATCH",
+        body: JSON.stringify({ currentAccountCents, savingsAccountCents, piasCents, notes }),
+      });
+      const saved = (await refreshPeriods()).find((p) => p.id === period.id);
+      if (!saved || saved.month !== period.month ||
+          (currentAccountCents !== undefined && saved.current_account_cents !== currentAccountCents) ||
+          (savingsAccountCents !== undefined && saved.savings_account_cents !== savingsAccountCents) ||
+          (piasCents !== undefined && saved.pias_cents !== piasCents) ||
+          (notes !== undefined && saved.notes !== notes))
+        throw new Error("Los datos recibidos no coinciden con los enviados. Revisa los importes.");
+      clearDraft(period.id);
+    } catch (cause) {
+      setError(`No se pudo confirmar el resumen de ${labelMonth(period.month)}. ${cause instanceof Error ? cause.message : "Inténtalo de nuevo."}`);
+    } finally {
+      setSavingId(null);
+    }
+  };
   const createNextMonth = async () => {
     const source = selected ?? periods.at(-1);
     const base = source
@@ -464,13 +526,33 @@ function App() {
             <span>×</span>
           </div>
         )}
+        {periods.filter(p => drafts[p.id] && !(view === "summary" && selectedId === p.id)).map(p => (
+          <div className="inline-message" key={p.id}>
+            Resumen de {labelMonth(p.month)} pendiente de guardar.{" "}
+            <button className="button secondary" onClick={() => {
+              setSelectedId(p.id);
+              setView("summary");
+            }}>Revisar resumen</button>
+          </div>
+        ))}
         {!selected ? (
           <EmptyState onCreate={createNextMonth} />
         ) : view === "summary" ? (
           <Summary
             period={selected}
             periods={periods}
-            onRefresh={loadSummary}
+            draft={drafts[selected.id]}
+            edit={(field, value) => setDrafts(all => ({
+              ...all, [selected.id]: { ...all[selected.id], [field]: value },
+            }))}
+            saving={savingId !== null}
+            save={() => saveSummary(selected)}
+            discard={() => {
+              if (window.confirm(`¿Descartar los cambios del resumen de ${labelMonth(selected.month)}?`)) {
+                clearDraft(selected.id);
+                setError("");
+              }
+            }}
           />
         ) : view === "overview" ? (
           <Overview periods={periods} />
@@ -749,54 +831,29 @@ function Variation({ periods }: { periods: Period[] }) {
 }
 
 function Summary({
-  period,
-  periods,
-  onRefresh,
+  period, periods, draft, edit, saving, save, discard,
 }: {
   period: Period;
   periods: Period[];
-  onRefresh: () => Promise<void>;
+  draft?: SummaryDraft;
+  edit: (field: keyof SummaryDraft, value: string) => void;
+  saving: boolean;
+  save: () => void;
+  discard: () => void;
 }) {
-  const [form, setForm] = useState({
+  const form = {
     current: fromCents(period.current_account_cents),
     savings: fromCents(period.savings_account_cents),
     pias: fromCents(period.pias_cents),
     notes: period.notes || "",
-  });
-  const [saving, setSaving] = useState(false);
+    ...draft,
+  };
   const [zoomMonths, setZoomMonths] = useState(Math.min(24, periods.length));
-  useEffect(
-    () =>
-      setForm({
-        current: fromCents(period.current_account_cents),
-        savings: fromCents(period.savings_account_cents),
-        pias: fromCents(period.pias_cents),
-        notes: period.notes || "",
-      }),
-    [period],
-  );
   const previous =
     periods[periods.findIndex((item) => item.id === period.id) - 1];
   const change =
     (period.total_cents ?? 0) -
     (previous?.total_cents ?? period.total_cents ?? 0);
-  const save = async () => {
-    setSaving(true);
-    try {
-      await api(`/api/periods/${period.id}/summary`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          currentAccountCents: toCents(form.current),
-          savingsAccountCents: toCents(form.savings),
-          piasCents: toCents(form.pias),
-          notes: form.notes || null,
-        }),
-      });
-      await onRefresh();
-    } finally {
-      setSaving(false);
-    }
-  };
   return (
     <>
       <section className="hero-card">
@@ -810,30 +867,33 @@ function Summary({
             {cents(change)} frente al mes anterior
           </p>
         </div>
-        <div className="status-pill">
-          <i className={period.status} />
-          Datos guardados
+        <div className="status-pill" role="status">
+          <i className={draft ? "draft" : period.status} />
+          {saving ? "Guardando…" : draft ? "Cambios sin guardar" : period.closed_at ? "Datos guardados" : "Cierre pendiente"}
         </div>
       </section>
       <section className="metric-grid">
         <EditableMetric
           label="Cuenta corriente"
           value={form.current}
-          onChange={(value) => setForm({ ...form, current: value })}
+          disabled={saving}
+          onChange={(value) => edit("current", value)}
           tone="mint"
           detail={period.closed_at ? `Cierre guardado el ${labelSavedDate(period.closed_at)}` : "Cierre pendiente de guardar"}
         />
         <EditableMetric
           label="Cuenta ahorro"
           value={form.savings}
-          onChange={(value) => setForm({ ...form, savings: value })}
+          disabled={saving}
+          onChange={(value) => edit("savings", value)}
           tone="blue"
           detail={period.closed_at ? `Cierre guardado el ${labelSavedDate(period.closed_at)}` : "Cierre pendiente de guardar"}
         />
         <EditableMetric
           label="Ahorro"
           value={form.pias}
-          onChange={(value) => setForm({ ...form, pias: value })}
+          disabled={saving}
+          onChange={(value) => edit("pias", value)}
           tone="gold"
           detail={period.savings_saved_at ? `Guardado el ${labelSavedDate(period.savings_saved_at)}` : "Sin fecha de guardado"}
         />
@@ -905,9 +965,8 @@ function Summary({
           </div>
           <textarea
             value={form.notes}
-            onChange={(event) =>
-              setForm({ ...form, notes: event.target.value })
-            }
+            disabled={saving}
+            onChange={(event) => edit("notes", event.target.value)}
             placeholder="Movimiento o contexto del mes…"
           />
           <button
@@ -915,20 +974,27 @@ function Summary({
             onClick={save}
             disabled={saving}
           >
-            {saving ? "Guardando…" : "Guardar resumen"}
+            {saving ? "Guardando…" : "Guardar resumen de " + labelMonth(period.month)}
           </button>
+          {draft && !saving && (
+            <button className="button secondary full" onClick={discard}>
+              Descartar cambios
+            </button>
+          )}
         </div>
       </section>
     </>
   );
 }
 function EditableMetric({
+  disabled,
   label,
   value,
   onChange,
   tone,
   detail = "Dato manual",
 }: {
+  disabled: boolean;
   label: string;
   value: string;
   onChange: (value: string) => void;
@@ -940,6 +1006,8 @@ function EditableMetric({
       <span>{label}</span>
       <div className="money-input">
         <input
+          aria-label={label}
+          disabled={disabled}
           inputMode="decimal"
           value={value}
           onChange={(event) => onChange(event.target.value)}
@@ -1591,7 +1659,7 @@ function Liberty({
             onClick={save}
             disabled={state.busy}
           >
-            Guardar mes
+            Guardar fondo personal
           </button>
         </div>
       </section>
@@ -2369,7 +2437,7 @@ function Pension({
           </p>
         </div>
         <button className="button primary" onClick={save} disabled={saving}>
-          {saving ? "Guardando…" : "Guardar mes"}
+          {saving ? "Guardando…" : "Guardar fondo de empresa"}
         </button>
       </section>
       <section className="pension-grid">
