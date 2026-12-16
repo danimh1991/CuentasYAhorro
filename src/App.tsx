@@ -395,6 +395,11 @@ function App() {
   };
   const createNextMonth = async () => {
     const source = selected ?? periods.at(-1);
+    if (source && drafts[source.id]) {
+      setError(`Guarda o descarta los cambios del resumen de ${labelMonth(source.month)} antes de crear el siguiente mes.`);
+      setView("summary");
+      return;
+    }
     const base = source
       ? new Date(`${source.month.slice(0, 7)}-01T12:00:00`)
       : new Date();
@@ -514,7 +519,8 @@ function App() {
             <button
               className="button secondary"
               onClick={createNextMonth}
-              disabled={busy}
+              disabled={busy || savingId !== null}
+              title="Al crear un mes se cierra el anterior y se protege su histórico de Bolsa"
             >
               + Nuevo mes
             </button>
@@ -869,7 +875,7 @@ function Summary({
         </div>
         <div className="status-pill" role="status">
           <i className={draft ? "draft" : period.status} />
-          {saving ? "Guardando…" : draft ? "Cambios sin guardar" : period.closed_at ? "Datos guardados" : "Cierre pendiente"}
+          {saving ? "Guardando…" : draft ? "Cambios sin guardar" : period.status === "closed" ? "Mes cerrado" : period.closed_at ? "Mes en curso · Datos guardados" : "Mes en curso"}
         </div>
       </section>
       <section className="metric-grid">

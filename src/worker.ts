@@ -467,36 +467,40 @@ app.post("/api/periods", zValidator("json", periodSchema), async (c) => {
   const previous = copyPrevious
     ? await c.env.DB.prepare("SELECT id FROM periods WHERE month < ? ORDER BY month DESC LIMIT 1").bind(month).first<{ id: number }>()
     : null;
-  const inserted = await c.env.DB.prepare("INSERT INTO periods (month) VALUES (?) RETURNING id").bind(month).first<{ id: number }>();
-  if (!inserted) return c.json({ error: "No se pudo crear el mes" }, 500);
-
-  const statements: D1PreparedStatement[] = [];
+  // D1 ejecuta el alta, las copias y el cierre en una única transacción.
+  const statements = [c.env.DB.prepare("INSERT INTO periods (month) VALUES (?)").bind(month)];
   if (previous) {
     statements.push(
       c.env.DB.prepare(
         `INSERT INTO summary_snapshots
           (period_id, current_account_cents, savings_account_cents, pias_cents, liberty_cents, pension_cents, stocks_cents, stocks_cash_cents, total_cents)
-         SELECT ?, current_account_cents, savings_account_cents, pias_cents, liberty_cents, pension_cents, stocks_cents, stocks_cash_cents, total_cents
+         SELECT (SELECT id FROM periods WHERE month = ?), current_account_cents, savings_account_cents, pias_cents, liberty_cents, pension_cents, stocks_cents, stocks_cash_cents, total_cents
          FROM summary_snapshots WHERE period_id = ?`,
-      ).bind(inserted.id, previous.id),
+      ).bind(month, previous.id),
       c.env.DB.prepare(
         `INSERT INTO holdings
           (period_id, instrument_id, units, average_cost_cents, invested_cents, withdrawn_cents, price_minor, price_scale,
            price_currency, fx_to_eur, price_eur_minor, market_value_cents, quote_source, quoted_at, is_locked)
-         SELECT ?, instrument_id, units, average_cost_cents, invested_cents, withdrawn_cents, price_minor, price_scale,
+         SELECT (SELECT id FROM periods WHERE month = ?), instrument_id, units, average_cost_cents, invested_cents, withdrawn_cents, price_minor, price_scale,
            price_currency, fx_to_eur, price_eur_minor, market_value_cents, 'Copiado del mes anterior', quoted_at, 0
          FROM holdings WHERE period_id = ?`,
-      ).bind(inserted.id, previous.id),
+      ).bind(month, previous.id),
       c.env.DB.prepare(
         `INSERT INTO pension_entries (period_id, employer_cents, personal_cents, current_value_cents, cumulative_contributions_cents)
-         SELECT ?, 0, 0, current_value_cents, cumulative_contributions_cents
+         SELECT (SELECT id FROM periods WHERE month = ?), 0, 0, current_value_cents, cumulative_contributions_cents
          FROM pension_entries WHERE period_id = ?`,
-      ).bind(inserted.id, previous.id),
+      ).bind(month, previous.id),
     );
   } else {
-    statements.push(c.env.DB.prepare("INSERT INTO summary_snapshots (period_id) VALUES (?)").bind(inserted.id));
+    statements.push(c.env.DB.prepare("INSERT INTO summary_snapshots (period_id) SELECT id FROM periods WHERE month = ?").bind(month));
   }
+  statements.push(c.env.DB.prepare(
+    `UPDATE periods SET status = 'closed', closed_at = COALESCE(closed_at, CURRENT_TIMESTAMP)
+     WHERE month >= date(?, '-1 month') AND month < ? AND status = 'draft'`,
+  ).bind(month, month));
   await c.env.DB.batch(statements);
+  const inserted = await c.env.DB.prepare("SELECT id FROM periods WHERE month = ?").bind(month).first<{ id: number }>();
+  if (!inserted) return c.json({ error: "No se pudo crear el mes" }, 500);
   return c.json({ id: inserted.id, created: true, copiedFrom: previous?.id ?? null }, 201);
 });
 
