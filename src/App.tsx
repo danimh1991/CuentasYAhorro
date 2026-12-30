@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 type View =
   | "summary"
@@ -93,6 +93,7 @@ type StockOverview = Instrument & {
   external_contributed_cents: number;
   external_withdrawn_cents: number;
   total_dividends_cents: number;
+  reinvested_cents: number;
   net_invested_cents: number;
   result_cents: number;
   variation: number | null;
@@ -100,6 +101,8 @@ type StockOverview = Instrument & {
   equilibrium_price: number | null;
 };
 type StockTransaction = {
+  reinvestment: number;
+  dividend_id: number | null;
   id: number;
   trade_date: string;
   kind: "A" | "D" | "R" | "E";
@@ -187,6 +190,7 @@ type SavingsFund = {
   currency: string;
 };
 type Dividend = {
+  reinvestment_id: number | null;
   id: number;
   payment_date: string;
   instrument_id: number;
@@ -751,13 +755,14 @@ function Overview({ periods }: { periods: Period[] }) {
                 </td>
                 {columns.map(([label, key]) => (
                   <td
+                    data-label={label}
                     className={`number ${key === "total_cents" ? "total-cell" : ""}`}
                     key={label}
                   >
                     {cents(period[key])}
                   </td>
                 ))}
-                <td className="summary-note">{period.notes || "—"}</td>
+                <td data-label="Nota" className="summary-note">{period.notes || "—"}</td>
               </tr>
             ))}
           </tbody>
@@ -785,22 +790,7 @@ function Variation({ periods }: { periods: Period[] }) {
           <thead>
             <tr>
               <th>Periodo</th>
-              {columns.map(([label]) => (
-                <th colSpan={2} className="number" key={label}>
-                  {label}
-                </th>
-              ))}
-            </tr>
-            <tr>
-              <th />
-              {columns.flatMap(([label]) => [
-                <th className="number subhead" key={`${label}-eur`}>
-                  €
-                </th>,
-                <th className="number subhead" key={`${label}-pct`}>
-                  %
-                </th>,
-              ])}
+              {columns.map(([label]) => <th className="number" key={label}>{label}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -811,21 +801,19 @@ function Variation({ periods }: { periods: Period[] }) {
                     {labelMonth(previous.month)} → {labelMonth(period.month)}
                   </strong>
                 </td>
-                {columns.flatMap(([label, key]) => {
+                {columns.map(([label, key]) => {
                   const current = Number(period[key] ?? 0);
                   const before = Number(previous[key] ?? 0);
                   const delta = current - before;
                   const ratio = current ? delta / Math.abs(current) : null;
                   const tone =
                     delta > 0 ? "positive" : delta < 0 ? "negative" : "";
-                  return [
-                    <td className={`number ${tone}`} key={`${label}-eur`}>
+                  return (
+                    <td className={`number ${tone}`} data-label={label} key={label}>
                       {cents(delta)}
-                    </td>,
-                    <td className={`number ${tone}`} key={`${label}-pct`}>
-                      {ratio === null ? "—" : percent.format(ratio)}
-                    </td>,
-                  ];
+                      <small>{ratio === null ? "—" : percent.format(ratio)}</small>
+                    </td>
+                  );
                 })}
               </tr>
             ))}
@@ -1408,7 +1396,7 @@ function InstrumentEditor({
             <tbody>
               {drafts.map((item) => (
                 <tr key={item.id}>
-                  <td>
+                  <td data-label="Nombre">
                     <input
                       value={item.name}
                       onChange={(event) =>
@@ -1416,7 +1404,7 @@ function InstrumentEditor({
                       }
                     />
                   </td>
-                  <td>
+                  <td data-label="ISIN">
                     <input
                       value={item.isin || ""}
                       onChange={(event) =>
@@ -1428,7 +1416,7 @@ function InstrumentEditor({
                       }
                     />
                   </td>
-                  <td>
+                  <td data-label="Ticker API">
                     <input
                       value={item.ticker || ""}
                       onChange={(event) =>
@@ -1436,7 +1424,7 @@ function InstrumentEditor({
                       }
                     />
                   </td>
-                  <td>
+                  <td data-label="Símbolo">
                     <input
                       value={item.reference_symbol || ""}
                       onChange={(event) =>
@@ -1444,7 +1432,7 @@ function InstrumentEditor({
                       }
                     />
                   </td>
-                  <td>
+                  <td data-label="Divisa">
                     <input
                       className="currency-field"
                       value={item.currency}
@@ -1738,17 +1726,17 @@ function Liberty({
                 const value = effectiveFundValue(item);
                 return (
                   <tr key={item.id}>
-                    <td>
+                    <td data-label="Fondo">
                       <strong>{item.name}</strong>
                       <small>{item.currency}</small>
                     </td>
-                    <td>
+                    <td data-label="ISIN / símbolo">
                       {item.isin ||
                         item.reference_symbol ||
                         item.ticker ||
                         "Pendiente de editar"}
                     </td>
-                    <td className="number">
+                    <td data-label="Unidades" className="number">
                       <input
                         className="number-field"
                         value={Number.isFinite(units) ? units : 0}
@@ -1771,7 +1759,7 @@ function Liberty({
                         }}
                       />
                     </td>
-                    <td className="number">
+                    <td data-label="Precio unitario EUR" className="number">
                       {quote ? (
                         <strong>{decimal.format(quote.priceEur)} €</strong>
                       ) : (
@@ -1788,7 +1776,7 @@ function Liberty({
                         />
                       )}
                     </td>
-                    <td className="number">
+                    <td data-label="Valor del fondo" className="number">
                       <input
                         className="number-field fund-value-field"
                         inputMode="decimal"
@@ -1806,10 +1794,10 @@ function Liberty({
                         }
                       />
                     </td>
-                    <td className="number">
+                    <td data-label="Peso en el fondo" className="number">
                       {total ? percent.format(value / total) : "—"}
                     </td>
-                    <td>
+                    <td data-label="Consulta">
                       <QuoteStatus
                         preview={state.previews[item.id]}
                         saved={Boolean(item.quoted_at)}
@@ -2271,21 +2259,21 @@ function Savings({
             <tbody>
               {funds.map((item) => (
                 <tr key={item.id}>
-                  <td>
+                  <td data-label="Fecha">
                     {new Intl.DateTimeFormat("es-ES").format(
                       new Date(`${item.trade_date}T12:00:00`),
                     )}
                   </td>
-                  <td>
+                  <td data-label="Fondo">
                     <strong>{item.fund_name}</strong>
                   </td>
-                  <td className="number">{decimal.format(item.units)}</td>
-                  <td
+                  <td data-label="Participaciones" className="number">{decimal.format(item.units)}</td>
+                  <td data-label="Importe"
                     className={`number ${item.amount_cents < 0 ? "negative" : ""}`}
                   >
                     {cents(item.amount_cents)}
                   </td>
-                  <td className="number">
+                  <td data-label="Precio participación" className="number">
                     {euro.format(item.price_minor / item.price_scale)}
                   </td>
                 </tr>
@@ -2331,10 +2319,10 @@ function Savings({
                   <tbody>
                     {savingsFunds.map((fund) => (
                       <tr key={fund.id}>
-                        <td><input value={fund.name} onChange={(event) => setSavingsFunds(savingsFunds.map((item) => item.id === fund.id ? { ...item, name: event.target.value } : item))} /></td>
-                        <td><input value={fund.isin || ""} onChange={(event) => setSavingsFunds(savingsFunds.map((item) => item.id === fund.id ? { ...item, isin: event.target.value.toUpperCase() } : item))} /></td>
-                        <td><input value={fund.ticker || ""} onChange={(event) => setSavingsFunds(savingsFunds.map((item) => item.id === fund.id ? { ...item, ticker: event.target.value } : item))} /></td>
-                        <td><input className="currency-field" value={fund.currency} onChange={(event) => setSavingsFunds(savingsFunds.map((item) => item.id === fund.id ? { ...item, currency: event.target.value.toUpperCase() } : item))} /></td>
+                        <td data-label="Nombre"><input value={fund.name} onChange={(event) => setSavingsFunds(savingsFunds.map((item) => item.id === fund.id ? { ...item, name: event.target.value } : item))} /></td>
+                        <td data-label="ISIN"><input value={fund.isin || ""} onChange={(event) => setSavingsFunds(savingsFunds.map((item) => item.id === fund.id ? { ...item, isin: event.target.value.toUpperCase() } : item))} /></td>
+                        <td data-label="Ticker"><input value={fund.ticker || ""} onChange={(event) => setSavingsFunds(savingsFunds.map((item) => item.id === fund.id ? { ...item, ticker: event.target.value } : item))} /></td>
+                        <td data-label="Divisa"><input className="currency-field" value={fund.currency} onChange={(event) => setSavingsFunds(savingsFunds.map((item) => item.id === fund.id ? { ...item, currency: event.target.value.toUpperCase() } : item))} /></td>
                       </tr>
                     ))}
                   </tbody>
@@ -2649,7 +2637,7 @@ function ReturnHistory({
       <p className="return-formula">
         {category === "liberty"
           ? "Valor del fondo personal menos las aportaciones acumuladas desde mayo de 2015."
-          : "Posiciones + efectivo en Bolsa + ventas retiradas + dividendos − dinero nuevo aportado. Las operaciones internas cambian entre activos y efectivo, pero no son entradas ni salidas de la cartera."}
+          : "Posiciones + efectivo en Bolsa + ventas retiradas + dividendos sin reinvertir − dinero nuevo aportado. Las operaciones internas cambian entre activos y efectivo, pero no son entradas ni salidas de la cartera."}
       </p>
       {category === "liberty" && (
         <label className="zero-toggle">
@@ -2841,6 +2829,116 @@ function StockBreakdown({
   );
 }
 
+function DetailDialog({ title, subtitle, fields, children, onClose, busy = false }: {
+  title: string;
+  subtitle: string;
+  fields: [string, React.ReactNode][];
+  children?: React.ReactNode;
+  onClose: () => void;
+  busy?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog className="detail-dialog" ref={ref} aria-labelledby="detail-title"
+      onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+      onClick={event => { if (!busy && event.target === event.currentTarget) onClose(); }}>
+      <div>
+        <header className="modal-heading">
+          <div>
+            <p className="eyebrow">{subtitle}</p>
+            <h2 id="detail-title">{title}</h2>
+          </div>
+          <button type="button" className="edit-row-button" aria-label="Cerrar" disabled={busy} onClick={onClose}>×</button>
+        </header>
+        <dl>{fields.map(([label, value]) => (
+          <div key={label}><dt>{label}</dt><dd>{value ?? "—"}</dd></div>
+        ))}</dl>
+        {children}
+      </div>
+    </dialog>
+  );
+}
+
+function movementName(item: StockTransaction) {
+  return item.reinvestment ? "Reinversión de dividendo" : item.side === "buy" ? "Compra" : "Venta";
+}
+
+function movementResult(item: StockTransaction, reference?: number | null) {
+  const price = item.price_minor / item.price_scale;
+  const gain = item.side === "buy" && reference != null ? item.units * (reference - price) : null;
+  const rate = gain != null && price > 0 ? gain / (price * item.units) : null;
+  return { price, gain, rate };
+}
+
+function MovementDialog({ item, linked, salePrice, currentPrice, onEdit, onClose, onDelete }: {
+  item: StockTransaction;
+  linked?: Dividend;
+  salePrice?: number;
+  currentPrice?: number | null;
+  onEdit: () => void;
+  onClose: () => void;
+  onDelete: () => Promise<void>;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const buy = item.side === "buy";
+  const external = item.cash_scope === "external";
+  const reference = salePrice ?? currentPrice;
+  const { price, gain, rate } = movementResult(item, reference);
+  const fields: [string, React.ReactNode][] = [
+    ["Importe", cents(item.total_cents)],
+    ["Unidades", decimal.format(item.units)],
+    ["Precio unitario", decimal.format(price) + " " + item.currency],
+    ["Bróker", item.broker || "Sin indicar"],
+    [buy ? "Origen del dinero" : "Destino del dinero", buy
+      ? external ? "Dinero nuevo" : "Saldo de la cartera"
+      : external ? "Retirado" : "Permanece en cartera"],
+    ["Movimiento", "#" + item.id],
+  ];
+  if (item.reinvestment) fields.push(["Dividendo vinculado", linked
+    ? cents(linked.amount_eur_cents) + " · " + labelSavedDate(linked.payment_date) : "Sin vincular"]);
+  if (buy) fields.push(
+    [salePrice != null ? "Precio de la siguiente venta" : "Precio de referencia", reference == null ? null : euro.format(reference)],
+    ["Resultado estimado", gain == null ? null : euro.format(gain) + (rate == null ? "" : " · " + percent.format(rate))],
+  );
+  return (
+    <DetailDialog title={item.instrument_name} subtitle={movementName(item) + " · " + labelSavedDate(item.trade_date)}
+      fields={fields} onClose={onClose} busy={busy}>
+      {salePrice != null && <p className="modal-copy">La estimación usa la primera venta posterior del activo, aunque fuese parcial.</p>}
+      {confirming && <p className="delete-warning" role="alert">
+        ¿Eliminar este movimiento? Se recalcularán la cartera y los cierres desde el mes del movimiento.
+        {linked && " El dividendo se conservará en efectivo."} Esta acción no se puede deshacer.
+      </p>}
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <footer className="modal-actions">
+        {confirming ? <>
+          <button className="button secondary" disabled={busy} onClick={() => setConfirming(false)}>Cancelar</button>
+          <button className="button danger" disabled={busy} onClick={async () => {
+            setBusy(true);
+            try { await onDelete(); }
+            catch (e) { setError(e instanceof Error ? e.message : "No se pudo eliminar"); setBusy(false); }
+          }}>{busy ? "Eliminando…" : "Confirmar eliminación"}</button>
+        </> : <>
+          <button className="button remove" onClick={() => setConfirming(true)}>Eliminar</button>
+          <button className="button primary" onClick={onEdit}>Editar movimiento</button>
+        </>}
+      </footer>
+    </DetailDialog>
+  );
+}
+
+const stockLabels: Record<StockSortKey, string> = {
+  name: "Activo", symbol: "Símbolo", price: "Precio", units: "Unidades", value: "Valor",
+  weight: "Peso", net: "Invertido neto", paid: "Compras", withdrawn: "Ventas",
+  dividends: "Dividendos", result: "Resultado", variation: "Variación", status: "Estado",
+};
+
 function Stocks({
   period,
   isLatest,
@@ -2869,6 +2967,8 @@ function Stocks({
     tradeDate: new Date().toISOString().slice(0, 10),
     instrumentId: "",
     side: "buy" as "buy" | "sell",
+    reinvestment: false,
+    dividendId: "",
     cashScope: "external" as "external" | "internal",
     units: "",
     price: "",
@@ -2979,6 +3079,8 @@ function Stocks({
         instrumentId: Number(movement.instrumentId),
         side: movement.side,
         cashScope: movement.cashScope,
+        reinvestment: movement.reinvestment,
+        dividendId: Number(movement.dividendId) || null,
         units: Number(movement.units.replace(",", ".")),
         price: Number(movement.price.replace(",", ".")),
         broker: movement.broker || null,
@@ -3004,6 +3106,8 @@ function Stocks({
       tradeDate: new Date().toISOString().slice(0, 10),
       instrumentId: "",
       side: "buy",
+      reinvestment: false,
+      dividendId: "",
       cashScope: "external",
       units: "",
       price: "",
@@ -3019,6 +3123,8 @@ function Stocks({
       tradeDate: item.trade_date,
       instrumentId: String(item.instrument_id),
       side: item.side,
+      reinvestment: Boolean(item.reinvestment),
+      dividendId: String(item.dividend_id ?? ""),
       cashScope: item.cash_scope,
       units: String(Math.abs(item.units)),
       price: String(item.price_minor / item.price_scale),
@@ -3113,8 +3219,12 @@ function Stocks({
     (sum, item) => sum + Number(item.total_dividends_cents || 0),
     0,
   );
+  const periodDividends = dividends.filter(d => d.payment_date.slice(0, 7) <= period.month.slice(0, 7));
+  const linkedDividends = new Set(transactions.map(t => t.dividend_id).filter(Boolean));
+  const unlinkedCount = transactions.filter(t => t.reinvestment && !t.dividend_id).length;
+  const reinvestedTotal = overview.reduce((sum, item) => sum + item.reinvested_cents, 0);
   const resultTotal =
-    Math.round(total * 100) - contributedTotal + withdrawnTotal + dividendTotal;
+    Math.round(total * 100) - contributedTotal + withdrawnTotal + dividendTotal - reinvestedTotal;
   const totalReturn = contributedTotal
     ? resultTotal / Math.abs(contributedTotal)
     : null;
@@ -3141,7 +3251,7 @@ function Stocks({
         value * 100 -
         Number(info?.total_bought_cents || 0) +
         Number(info?.total_sold_cents || 0) +
-        Number(info?.total_dividends_cents || 0);
+        Number(info?.total_dividends_cents || 0) - Number(info?.reinvested_cents || 0);
       const net = Number(info?.net_invested_cents || 0);
       const status = state.previews[item.id]?.quote
         ? "En vivo"
@@ -3190,6 +3300,14 @@ function Stocks({
           : Number(a) - Number(b);
       return stockSort.direction === "asc" ? compared : -compared;
     });
+  const [positionId, setPositionId] = useState<number | null>(null);
+  const [transactionId, setTransactionId] = useState<number | null>(null);
+  const position = stockRows.find(row => row.item.id === positionId);
+  const transaction = transactions.find(row => row.id === transactionId);
+  useEffect(() => {
+    setPositionId(null);
+    setTransactionId(null);
+  }, [period.id]);
   const changeStockSort = (key: StockSortKey) =>
     setStockSort((current) => ({
       key,
@@ -3307,6 +3425,9 @@ function Stocks({
           <p className="eyebrow">Dividendos</p>
           <dl>
             <div><dt>Acumulado</dt><dd>{cents(dividendTotal)}</dd></div>
+            <div><dt>En efectivo</dt><dd>{cents(dividendTotal - reinvestedTotal)}</dd></div>
+            <div><dt>Reinvertido</dt><dd>{cents(reinvestedTotal)}</dd></div>
+            {unlinkedCount > 0 && <div><dt>Reinversiones sin importe vinculado</dt><dd>{unlinkedCount}</dd></div>}
             <div><dt>Rentabilidad</dt><dd>{dividendReturn == null ? "—" : percent.format(dividendReturn)}</dd></div>
           </dl>
         </article>
@@ -3316,7 +3437,7 @@ function Stocks({
         <form
           id="stock-movement-form"
           className="panel movement-form stock-movement-form"
-          onSubmit={addMovement}
+          onSubmit={(event) => void addMovement(event).catch(error => state.setMessage(error.message))}
         >
           <div>
             <p className="eyebrow">Libro de operaciones</p>
@@ -3329,7 +3450,12 @@ function Stocks({
               required
               value={movement.tradeDate}
               onChange={(event) =>
-                setMovement({ ...movement, tradeDate: event.target.value })
+                setMovement({
+                  ...movement,
+                  tradeDate: event.target.value,
+                  dividendId: dividends.some(d => String(d.id) === movement.dividendId && d.payment_date <= event.target.value)
+                    ? movement.dividendId : "",
+                })
               }
             />
           </label>
@@ -3339,7 +3465,7 @@ function Stocks({
               required
               value={movement.instrumentId}
               onChange={(event) =>
-                setMovement({ ...movement, instrumentId: event.target.value })
+                setMovement({ ...movement, instrumentId: event.target.value, dividendId: "" })
               }
             >
               <option value="">Seleccionar</option>
@@ -3353,21 +3479,28 @@ function Stocks({
           <label>
             Operación
             <select
-              value={movement.side}
-              onChange={(event) =>
+              value={movement.reinvestment ? "dividend" : movement.side}
+              onChange={(event) => {
+                const reinvestment = event.target.value === "dividend";
                 setMovement({
                   ...movement,
-                  side: event.target.value as "buy" | "sell",
-                })
-              }
+                  reinvestment,
+                  dividendId: "",
+                  side: event.target.value === "sell" ? "sell" : "buy",
+                  cashScope: reinvestment ? "external" : movement.cashScope,
+                  price: reinvestment ? "0" : movement.reinvestment ? "" : movement.price,
+                });
+              }}
             >
               <option value="buy">Compra</option>
               <option value="sell">Venta</option>
+              <option value="dividend">Reinversión de dividendo</option>
             </select>
           </label>
           <label>
             {movement.side === "buy" ? "Origen del dinero" : "Destino del dinero"}
             <select
+              disabled={movement.reinvestment}
               value={movement.cashScope}
               onChange={(event) =>
                 setMovement({
@@ -3405,6 +3538,7 @@ function Stocks({
             <input
               required
               inputMode="decimal"
+              readOnly={movement.reinvestment}
               value={movement.price}
               onChange={(event) =>
                 setMovement({ ...movement, price: event.target.value })
@@ -3420,6 +3554,27 @@ function Stocks({
               }
             />
           </label>
+          {movement.reinvestment && (
+            <div className="reinvestment-link">
+              <label>
+                Dividendo reinvertido
+                <select value={movement.dividendId} onChange={(event) =>
+                  setMovement({ ...movement, dividendId: event.target.value })
+                }>
+                  <option value="">Sin cobro registrado</option>
+                  {dividends.filter(d => d.instrument_id === Number(movement.instrumentId)
+                    && d.payment_date <= movement.tradeDate
+                    && (!d.reinvestment_id || d.reinvestment_id === editingMovementId))
+                    .map(d => (
+                      <option key={d.id} value={d.id}>
+                        {d.payment_date} · {cents(d.amount_eur_cents)}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <span>Las unidades se añaden a precio cero. Si ya anotaste el cobro, vincúlalo para reinvertir su importe completo sin duplicar el rendimiento. Sin vínculo solo se registran las unidades.</span>
+            </div>
+          )}
           <button className="button primary">
             {editingMovementId ? "Guardar cambios" : "Guardar movimiento"}
           </button>
@@ -3429,11 +3584,11 @@ function Stocks({
         <form
           id="stock-dividend-form"
           className="panel movement-form dividend-form"
-          onSubmit={saveDividend}
+          onSubmit={(event) => void saveDividend(event).catch(error => state.setMessage(error.message))}
         >
           <div>
             <p className="eyebrow">Rendimientos</p>
-            <h3>{editingDividendId ? "Editar dividendo" : "Nuevo dividendo"}</h3>
+            <h3>{editingDividendId ? "Editar dividendo" : "Dividendo en efectivo"}</h3>
           </div>
           <label>
             Fecha
@@ -3520,123 +3675,80 @@ function Stocks({
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Resultados</p>
-            <h3>Detalle completo de la cartera</h3>
+            <h3>Posiciones de la cartera</h3>
           </div>
-          <span>Equivalente al bloque principal del Excel</span>
+          <div className="stock-order">
+            <select aria-label="Ordenar cartera por" value={stockSort.key}
+              onChange={event => changeStockSort(event.target.value as StockSortKey)}>
+              {Object.entries(stockLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+            <button type="button" className="edit-row-button" aria-label="Invertir orden" onClick={() => changeStockSort(stockSort.key)}>
+              {stockSort.direction === "asc" ? "↑" : "↓"}
+            </button>
+          </div>
         </div>
         <div className="table-scroll">
-          <table>
+          <table className="portfolio-list">
             <thead>
               <tr>
                 {sortableHeader("Activo", "name")}
-                {sortableHeader("Símbolo", "symbol")}
-                {sortableHeader("Precio unitario", "price", true)}
+                {sortableHeader("Precio", "price", true)}
                 {sortableHeader("Unidades", "units", true)}
-                {sortableHeader("Valor posición", "value", true)}
-                {sortableHeader("Peso cartera", "weight", true)}
-                {sortableHeader("Invertido neto", "net", true)}
-                {sortableHeader("Compras", "paid", true)}
-                {sortableHeader("Ventas", "withdrawn", true)}
-                {sortableHeader("Dividendos", "dividends", true)}
+                {sortableHeader("Valor", "value", true)}
+                {sortableHeader("Peso", "weight", true)}
                 {sortableHeader("Resultado", "result", true)}
                 {sortableHeader("Variación", "variation", true)}
-                {sortableHeader("Estado", "status")}
               </tr>
             </thead>
             <tbody>
-              {stockRows.map(
-                ({
-                  item,
-                  info,
-                  livePrice,
-                  price,
-                  usesCurrentPrice,
-                  value,
-                  result,
-                  net,
-                }) => {
-                return (
-                  <tr
-                    key={item.id}
-                    className={!item.units && !info?.total_bought_cents ? "muted-row" : ""}
-                  >
-                    <td>
-                      <strong>{item.name}</strong>
-                      <small>{item.isin || item.currency}</small>
-                    </td>
-                    <td>{item.reference_symbol || item.ticker || "—"}</td>
-                    <td className="number">
-                      {price ? (
-                        <>
-                          <strong>{euro.format(price)}</strong>
-                          {usesCurrentPrice ? (
-                            <small>
-                              Cotización actual · cierre sin modificar
-                            </small>
-                          ) : locked && livePrice != null ? (
-                            <small>Cotización actual: {euro.format(livePrice)}</small>
-                          ) : null}
-                        </>
-                      ) : (
-                        <input
-                          className="number-field"
-                          placeholder="Precio"
-                          value={state.manual[item.id] || ""}
-                          onChange={(event) =>
-                            state.setManual({
-                              ...state.manual,
-                              [item.id]: event.target.value,
-                            })
-                          }
-                        />
-                      )}
-                    </td>
-                    <td className="number">
-                      <strong>{decimal.format(Number(item.units || 0))}</strong>
-                      <small>Calculadas por movimientos</small>
-                    </td>
-                    <td className="number">
-                      <strong>{euro.format(value)}</strong>
-                    </td>
-                    <td className="number">
-                      {total ? percent.format(value / total) : "—"}
-                    </td>
-                    <td className="number">{cents(net)}</td>
-                    <td className="number">{cents(info?.total_bought_cents)}</td>
-                    <td className="number">
-                      {cents(info?.total_sold_cents)}
-                    </td>
-                    <td className="number">
-                      {cents(info?.total_dividends_cents)}
-                    </td>
-                    <td
-                      className={`number ${result >= 0 ? "positive" : "negative"}`}
-                    >
-                      {cents(result)}
-                    </td>
-                    <td
-                      className={`number ${result >= 0 ? "positive" : "negative"}`}
-                    >
-                      {info?.total_bought_cents
-                        ? percent.format(
-                            result / Math.abs(info.total_bought_cents),
-                          )
-                        : "—"}
-                    </td>
-                    <td>
-                      <QuoteStatus
-                        preview={state.previews[item.id]}
-                        saved={Boolean(item.quoted_at)}
-                        manual={Boolean(state.manual[item.id])}
-                      />
-                    </td>
-                  </tr>
-                );
-                },
-              )}
+              {stockRows.map(({ item, info, price, value, result }) => (
+                <tr key={item.id} className={!item.units && !info?.total_bought_cents ? "muted-row" : ""}
+                  onClick={() => setPositionId(item.id)}>
+                  <td><button className="detail-link" type="button" aria-label={`Ver posición de ${item.name}`}>{item.name}</button></td>
+                  <td className="number" data-label="Precio">
+                    {price ? euro.format(price) : (
+                      <input className="number-field" placeholder="Precio" aria-label={`Precio de ${item.name}`}
+                        onClick={event => event.stopPropagation()}
+                        value={state.manual[item.id] || ""}
+                        onChange={event => state.setManual({ ...state.manual, [item.id]: event.target.value })} />
+                    )}
+                  </td>
+                  <td className="number" data-label="Unidades">{decimal.format(Number(item.units || 0))}</td>
+                  <td className="number" data-label="Valor"><strong>{euro.format(value)}</strong></td>
+                  <td className="number" data-label="Peso">{total ? percent.format(value / total) : "—"}</td>
+                  <td data-label="Resultado" className={`number ${result >= 0 ? "positive" : "negative"}`}>{cents(result)}</td>
+                  <td data-label="Variación" className={`number ${result >= 0 ? "positive" : "negative"}`}>
+                    {info?.total_bought_cents ? percent.format(result / Math.abs(info.total_bought_cents)) : "—"}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
+        {position && (
+          <DetailDialog title={position.item.name} subtitle={"Posición · " + labelMonth(period.month)}
+            onClose={() => setPositionId(null)}
+            fields={[
+              ["Valor de la posición", euro.format(position.value)],
+              ["Resultado", cents(position.result)],
+              ["Unidades", decimal.format(Number(position.item.units || 0))],
+              ["Peso en cartera", total ? percent.format(position.value / total) : null],
+              ["Precio unitario", position.price ? euro.format(position.price) : null],
+              ["Estado", <QuoteStatus preview={state.previews[position.item.id]} saved={Boolean(position.item.quoted_at)} manual={Boolean(state.manual[position.item.id])} />],
+              ["Compras", cents(position.info?.total_bought_cents)],
+              ["Ventas", cents(position.info?.total_sold_cents)],
+              ["Invertido neto", cents(position.net)],
+              ["Variación", position.info?.total_bought_cents ? percent.format(position.result / position.info.total_bought_cents) : null],
+              ["Dividendos cobrados", cents(position.info?.total_dividends_cents)],
+              ["De ellos, reinvertidos", cents(position.info?.reinvested_cents)],
+              ["Símbolo", position.item.reference_symbol || position.item.ticker],
+              ["ISIN", position.item.isin],
+            ]}>
+            {position.livePrice != null && locked && <p className="modal-copy">
+              Cotización actual de {euro.format(position.livePrice)}. {position.usesCurrentPrice ? "Se muestra sin modificar el cierre." : "El valor mostrado corresponde al cierre histórico."}
+            </p>}
+          </DetailDialog>
+        )}
         <div className="table-total">
           <span>Posiciones {euro.format(positionsTotal)} + efectivo {cents(cashBalanceCents)}</span>
           <strong>{euro.format(total)}</strong>
@@ -3647,119 +3759,74 @@ function Stocks({
         <div className="panel-heading">
           <div>
             <p className="eyebrow">Histórico</p>
-            <h3>Compras y ventas</h3>
+            <h3>Movimientos</h3>
+            <p className="row-hint">Selecciona un movimiento para ver el detalle, editarlo o eliminarlo.</p>
           </div>
           <span>
-            {transactions.length} operaciones hasta {labelMonth(period.month)}
+            {transactions.length} {transactions.length === 1 ? "operación" : "operaciones"} hasta {labelMonth(period.month)}
           </span>
         </div>
-        <div className="type-legend">
-          <span>Las compras indican si usan dinero nuevo o saldo de la cartera.</span>
-          <span>Las ventas indican si el dinero se retira o permanece en Bolsa.</span>
-        </div>
         <div className="table-scroll ledger-scroll">
-          <table>
+          <table className="movement-list">
             <thead>
               <tr>
                 <th>Fecha</th>
                 <th>Activo</th>
                 <th>Operación</th>
-                <th>Dinero</th>
                 <th className="number">Unidades</th>
                 <th className="number">Precio</th>
                 <th className="number">Total</th>
-                <th className="number">Rentab. absoluta</th>
-                <th className="number">Rentab. %</th>
-                <th>Broker</th>
-                <th aria-label="Editar" />
+                <th className="number">Resultado est.</th>
               </tr>
             </thead>
             <tbody>
-              {transactions.map((item) => {
-                const purchasePrice = item.price_minor / item.price_scale;
-                const closingSalePrice = closingSalePrices.get(item.id);
-                const valuationPrice =
-                  closingSalePrice ?? currentStockPrices.get(item.instrument_id);
-                const showsAbsoluteReturn =
-                  (item.kind === "A" || item.kind === "R") &&
-                  item.units > 0 &&
-                  valuationPrice != null;
-                const absoluteReturn = showsAbsoluteReturn
-                  ? item.units * (valuationPrice - purchasePrice)
-                  : null;
-                const percentageReturn =
-                  showsAbsoluteReturn && purchasePrice > 0
-                    ? valuationPrice / purchasePrice - 1
-                    : null;
-                const returnTone =
-                  absoluteReturn == null
-                    ? ""
-                    : absoluteReturn >= 0
-                      ? "positive"
-                      : "negative";
+              {transactions.map(item => {
+                const { price, gain, rate } = movementResult(item,
+                  closingSalePrices.get(item.id) ?? currentStockPrices.get(item.instrument_id));
                 return (
-                  <tr key={item.id}>
+                  <tr key={item.id} onClick={() => setTransactionId(item.id)}>
+                    <td>{labelSavedDate(item.trade_date)}</td>
+                    <td><button type="button" className="detail-link"
+                      aria-label={`Ver ${movementName(item)} de ${item.instrument_name} del ${item.trade_date}`}>
+                      {item.instrument_name}
+                    </button></td>
                     <td>
-                      {new Intl.DateTimeFormat("es-ES").format(
-                        new Date(`${item.trade_date}T12:00:00`),
-                      )}
-                    </td>
-                    <td>
-                      <strong>{item.instrument_name}</strong>
-                    </td>
-                    <td>
-                      <span
-                        className={`movement-kind kind-${item.kind.toLowerCase()}`}
-                      >
-                        {item.side === "buy" ? "Compra" : "Venta"}
+                      <span className={`movement-kind kind-${item.reinvestment ? "dividend" : item.kind.toLowerCase()}`}>
+                        {item.reinvestment ? "Reinversión" : movementName(item)}
                       </span>
                     </td>
-                    <td>
-                      {item.side === "buy"
-                        ? item.cash_scope === "external"
-                          ? "Dinero nuevo"
-                          : "Saldo cartera"
-                        : item.cash_scope === "external"
-                          ? "Retirado"
-                          : "Permanece en cartera"}
-                    </td>
-                    <td className="number">{decimal.format(item.units)}</td>
-                    <td className="number">
-                      {euro.format(purchasePrice)}
-                    </td>
-                    <td
-                      className={`number ${item.total_cents < 0 ? "negative" : ""}`}
-                    >
-                      {cents(item.total_cents)}
-                    </td>
-                    <td className={`number ${returnTone}`}>
-                      {absoluteReturn == null
-                        ? "—"
-                        : euro.format(absoluteReturn)}
-                    </td>
-                    <td className={`number ${returnTone}`}>
-                      {percentageReturn == null
-                        ? "—"
-                        : percent.format(percentageReturn)}
-                    </td>
-                    <td>{item.broker || "—"}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="edit-row-button"
-                        aria-label={`Editar movimiento de ${item.instrument_name}`}
-                        title="Editar movimiento"
-                        onClick={() => editMovement(item)}
-                      >
-                        ✎
-                      </button>
+                    <td className="number" data-label="Unidades">{decimal.format(item.units)}</td>
+                    <td className="number" data-label="Precio">{euro.format(price)}</td>
+                    <td className="number" data-label="Total"><strong>{cents(item.total_cents)}</strong></td>
+                    <td data-label="Resultado est." className={`number ${gain == null ? "" : gain >= 0 ? "positive" : "negative"}`}>
+                      {gain == null ? "—" : euro.format(gain)}
+                      {rate != null && <small>{percent.format(rate)}</small>}
                     </td>
                   </tr>
                 );
               })}
+              {!transactions.length && <tr><td className="empty-table" colSpan={7}>No hay movimientos hasta este mes.</td></tr>}
             </tbody>
           </table>
         </div>
+        {transaction && <MovementDialog item={transaction}
+          linked={dividends.find(d => d.id === transaction.dividend_id)}
+          salePrice={closingSalePrices.get(transaction.id)}
+          currentPrice={currentStockPrices.get(transaction.instrument_id)}
+          onClose={() => setTransactionId(null)}
+          onEdit={() => { setTransactionId(null); editMovement(transaction); }}
+          onDelete={async () => {
+            await api(`/api/stocks/transactions/${transaction.id}`, { method: "DELETE" });
+            setTransactionId(null);
+            if (editingMovementId === transaction.id) {
+              setEditingMovementId(null);
+              setShowForm(false);
+            }
+            setReturnRefresh(value => value + 1);
+            try { await Promise.all([state.load(), loadDetail(), onRefresh()]); }
+            catch { state.setMessage("Movimiento eliminado. Recarga la página para actualizar los datos."); }
+          }}
+        />}
       </section>
       <section className="panel table-panel dividend-panel">
         <div className="panel-heading">
@@ -3769,19 +3836,13 @@ function Stocks({
           </div>
           <span>{cents(dividendTotal)} acumulados</span>
         </div>
-        <p className="table-scroll-hint" aria-hidden="true">
-          Desliza la tabla para ver todas las columnas →
-        </p>
-        <div
-          className="table-scroll"
-          tabIndex={0}
-          aria-label="Tabla de dividendos; desplaza horizontalmente para ver todas las columnas"
-        >
+        <div className="table-scroll">
           <table>
             <thead>
               <tr>
                 <th>Fecha</th>
                 <th>Activo</th>
+                <th>Destino</th>
                 <th className="number">Por acción</th>
                 <th className="number">Importe EUR</th>
                 <th className="number">Invertido al pago</th>
@@ -3791,31 +3852,36 @@ function Stocks({
               </tr>
             </thead>
             <tbody>
-              {dividends.length ? (
-                dividends.map((item) => (
+              {periodDividends.length ? (
+                periodDividends.map((item) => (
                   <tr key={item.id}>
-                    <td>
+                    <td data-label="Fecha">
                       {new Intl.DateTimeFormat("es-ES").format(
                         new Date(`${item.payment_date}T12:00:00`),
                       )}
                     </td>
-                    <td>
+                    <td data-label="Activo">
                       <strong>{item.instrument_name}</strong>
                     </td>
-                    <td className="number">
+                    <td data-label="Destino">
+                      {linkedDividends.has(item.id)
+                        ? <span className="movement-kind kind-dividend">Reinvertido</span>
+                        : <span className="movement-kind kind-a">En efectivo</span>}
+                    </td>
+                    <td data-label="Por acción" className="number">
                       {item.per_share_minor != null && item.per_share_scale
                         ? `${decimal.format(item.per_share_minor / item.per_share_scale)} ${item.currency}`
                         : "—"}
                     </td>
-                    <td className="number positive">
+                    <td data-label="Importe EUR" className="number positive">
                       {cents(item.amount_eur_cents)}
                     </td>
-                    <td className="number">
+                    <td data-label="Invertido al pago" className="number">
                       {item.invested_at_payment_cents
                         ? cents(item.invested_at_payment_cents)
                         : "—"}
                     </td>
-                    <td className="number positive">
+                    <td data-label="Rentabilidad" className="number positive">
                       {item.invested_at_payment_cents
                         ? percent.format(
                             item.amount_eur_cents /
@@ -3823,7 +3889,7 @@ function Stocks({
                           )
                         : "—"}
                     </td>
-                    <td>
+                    <td data-label="Divisa / cambio">
                       {item.currency}
                       {item.currency !== "EUR"
                         ? ` · ${decimal.format(item.fx_to_eur)}`
@@ -3855,8 +3921,8 @@ function Stocks({
                 ))
               ) : (
                 <tr>
-                  <td colSpan={8} className="empty-table">
-                    Añade el primer dividendo con el botón superior.
+                  <td colSpan={9} className="empty-table">
+                    No hay dividendos hasta este mes.
                   </td>
                 </tr>
               )}
@@ -4093,7 +4159,7 @@ function Markets() {
                 <tbody>
                   {drafts.map((item) => (
                     <tr key={item.id}>
-                      <td>
+                      <td data-label="Nombre">
                         <input
                           value={item.name}
                           onChange={(event) =>
@@ -4101,7 +4167,7 @@ function Markets() {
                           }
                         />
                       </td>
-                      <td>
+                      <td data-label="ISIN">
                         <input
                           value={item.isin || ""}
                           onChange={(event) =>
@@ -4113,7 +4179,7 @@ function Markets() {
                           }
                         />
                       </td>
-                      <td>
+                      <td data-label="Ticker API">
                         <input
                           value={item.ticker || ""}
                           onChange={(event) =>
@@ -4121,7 +4187,7 @@ function Markets() {
                           }
                         />
                       </td>
-                      <td>
+                      <td data-label="Símbolo">
                         <input
                           value={item.reference_symbol || ""}
                           onChange={(event) =>
@@ -4133,7 +4199,7 @@ function Markets() {
                           }
                         />
                       </td>
-                      <td>
+                      <td data-label="Divisa">
                         <input
                           className="currency-field"
                           value={item.currency}

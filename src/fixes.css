@@ -16,12 +16,6 @@ main {
   max-height: calc(100vh - 210px);
 }
 
-.history-table,
-.variation-table,
-.stocks-summary table {
-  min-width: 1120px;
-}
-
 .history-table thead th,
 .variation-table thead th,
 .ledger-panel thead th {
@@ -183,8 +177,22 @@ main {
   margin-bottom: 18px;
 }
 
-.stock-movement-form {
-  grid-template-columns: 1.15fr repeat(7, minmax(105px, 1fr)) auto;
+.reinvestment-link {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 13px;
+  color: #52635b;
+}
+
+.reinvestment-link span { flex: 1 1 240px; }
+.stock-movement-form input:read-only { background: #f1f5f2; }
+.movement-kind.kind-dividend {
+  color: #654599;
+  background: #efeafa;
+  white-space: nowrap;
 }
 
 .movement-form h3 {
@@ -387,10 +395,6 @@ main {
   font-size: 13px;
 }
 
-.instrument-modal table {
-  min-width: 900px;
-}
-
 .instrument-modal td input {
   min-width: 150px;
   width: 100%;
@@ -495,11 +499,9 @@ main {
 .settings-grid input,
 .savings-config-modal td input,
 .fund-add-row input { width: 100%; padding: 9px; margin-top: 5px; }
-.savings-config-modal table { min-width: 760px; }
 .fund-add-row { display: grid; grid-template-columns: 2fr 1.4fr 1fr auto; gap: 10px; align-items: end; margin-top: 14px; }
 .pension-metrics { grid-template-columns: repeat(4, 1fr); }
 .pension-history-table { margin-bottom: 18px; }
-.pension-history-table table { min-width: 1050px; }
 .summary-note { min-width: 260px; max-width: 420px; white-space: normal; color: #68756e; }
 .sort-button {
   display: inline-flex;
@@ -524,10 +526,6 @@ th:not(.number) .sort-button { justify-content: flex-start; }
   margin-bottom: 18px;
 }
 
-.savings-history table {
-  min-width: 1650px;
-}
-
 .dividend-panel {
   margin-top: 18px;
 }
@@ -536,14 +534,6 @@ th:not(.number) .sort-button { justify-content: flex-start; }
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   scrollbar-gutter: stable;
-}
-
-.dividend-panel table {
-  min-width: 780px;
-}
-
-.table-scroll-hint {
-  display: none;
 }
 
 .empty-table {
@@ -748,82 +738,6 @@ th:not(.number) .sort-button { justify-content: flex-start; }
     outline-offset: -2px;
   }
 
-  .table-scroll-hint {
-    display: block;
-    margin: -5px 12px 12px;
-    color: #728078;
-    font-size: 11px;
-    font-weight: 600;
-  }
-
-  .savings-history .table-scroll,
-  .pension-history-table .table-scroll {
-    overflow: visible;
-  }
-
-  .savings-history table,
-  .pension-history-table table {
-    display: block;
-    min-width: 0;
-    white-space: normal;
-  }
-
-  .savings-history thead,
-  .pension-history-table thead {
-    display: none;
-  }
-
-  .savings-history tbody,
-  .pension-history-table tbody {
-    display: grid;
-    gap: 12px;
-    padding: 0 12px 12px;
-  }
-
-  .savings-history tr,
-  .pension-history-table tr {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    overflow: hidden;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: #fff;
-  }
-
-  .savings-history td,
-  .pension-history-table td {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 4px;
-    padding: 10px 12px;
-    border-top: 1px solid #edf0ed;
-    text-align: left;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  .savings-history td::before,
-  .pension-history-table td::before {
-    content: attr(data-label);
-    color: #829088;
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: .07em;
-    text-transform: uppercase;
-  }
-
-  .savings-history td:first-child,
-  .pension-history-table td:first-child {
-    grid-column: 1 / -1;
-  }
-
-  .savings-history td:first-child,
-  .pension-history-table td:first-child {
-    border-top: 0;
-    background: #f7f9f7;
-  }
-
   .panel-heading {
     gap: 12px;
   }
@@ -836,4 +750,148 @@ th:not(.number) .sort-button { justify-content: flex-start; }
   .bar-row {
     grid-template-columns: minmax(72px, 1fr) minmax(55px, 1.2fr) auto;
   }
+}
+
+/* Shared details for positions and movements */
+body:has(.detail-dialog[open]) { overflow: hidden; }
+.detail-dialog {
+  width: min(520px, calc(100vw - 24px));
+  max-height: 90dvh;
+  padding: 0;
+  border: 0;
+  border-radius: 18px;
+  color: var(--ink);
+  box-shadow: 0 22px 72px #0e241c40;
+  overscroll-behavior: contain;
+}
+.detail-dialog::backdrop { background: #101f1bb3; backdrop-filter: blur(3px); }
+.detail-dialog > div { padding: clamp(16px, 4vw, 26px); overflow-wrap: anywhere; }
+.detail-dialog .edit-row-button { flex-shrink: 0; font-size: 20px; }
+.detail-dialog dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; margin-bottom: 0; }
+.detail-dialog dl div { padding: 12px 0; border-top: 1px solid var(--line); }
+.detail-dialog dt, .row-hint { color: #64746d; font-size: 12px; }
+.detail-dialog dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
+.detail-dialog dl div:nth-child(-n+2) dd { font: 700 19px Manrope, sans-serif; color: #17684f; }
+.detail-dialog footer { margin-top: 16px; flex-wrap: wrap; }
+.button.remove, .delete-warning { color: #9f3628; background: #fff1ee; }
+.button.danger { background: #b43a2d; color: white; }
+.delete-warning { padding: 12px; font-size: 14px; line-height: 1.5; border-radius: 9px; }
+.row-hint { margin: 5px 0 0; }
+.stock-order { display: flex; align-items: center; gap: 6px; }
+.stock-order select { font-size: 13px; padding: 7px; }
+.detail-link { font-weight: 700; border: 0; color: #186c55; background: none; padding: 5px 0; text-align: left; cursor: pointer; }
+.detail-link::after { content: " \203a"; color: #589784; }
+:is(.portfolio-list,.movement-list) tbody tr:has(.detail-link) { cursor: pointer; }
+:is(.portfolio-list,.movement-list) tbody tr:is(:hover,:focus-within) { background: #f0f8f4; }
+.movement-list small, .variation-table small { color: inherit; }
+.table-panel td.positive { color: #167558 !important; }
+.table-panel td.negative { color: #b34336 !important; }
+
+/* Use the available content width, including inside the settings dialogs. */
+.app-shell main { width: 100%; padding-inline: clamp(14px, 2.4vw, 38px); }
+.panel, .panel-heading > *, .chart-zoom input, .chart-zoom label,
+.metric-grid > *, .money-input input, .movement-form > *, .action-row > *,
+.two-column > *, .market-grid > *, .settings-grid > * { min-width: 0; }
+.detail-hero, .action-row, .panel-heading, .table-total, .chart-zoom,
+.modal-actions, .topbar, .period-actions { flex-wrap: wrap; gap: 12px; }
+.detail-hero .action-row { max-width: 100%; }
+.detail-hero > div:first-child { flex: 1 1 220px; }
+.table-scroll { container-type: inline-size; }
+.savings-history .table-scroll { container-name: savings; }
+.overview-panel .table-scroll, .dividend-panel .table-scroll,
+.pension-history-table .table-scroll, .instrument-modal .table-scroll { container-name: wide; }
+.table-scroll table { min-width: 0; white-space: normal; font-variant-numeric: tabular-nums; }
+.table-scroll :is(td,th) { padding-inline: clamp(7px, 1cqw, 14px); }
+.table-scroll th { letter-spacing: .04em; }
+.table-scroll td { overflow-wrap: anywhere; }
+.table-scroll td.number { white-space: nowrap; }
+.table-scroll td small { white-space: normal; }
+.table-scroll .summary-note { min-width: 120px; }
+.table-scroll input { max-width: 100%; }
+.table-scroll .identifier input { min-width: 0; }
+@container (max-width: 800px) {
+  .table-scroll table { --compact: 1; display: block; }
+}
+@container wide (max-width: 1040px) {
+  .table-scroll table { --compact: 1; display: block; }
+}
+@container savings (max-width: 1370px) {
+  .table-scroll table { --compact: 1; display: block; }
+}
+@container style(--compact: 1) {
+  thead { display: none; }
+  tbody { display: grid; gap: 10px; padding: 0 12px 12px; }
+  tbody tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: white;
+    overflow: hidden;
+  }
+  .table-scroll tbody tr td {
+    position: static;
+    min-width: 0;
+    max-width: none;
+    white-space: normal;
+    text-align: left;
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+  .table-scroll tbody tr td:first-child {
+    grid-column: 1 / -1;
+    background: #f5f8f6;
+    border-top: 0;
+    font-weight: 700;
+  }
+  td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 10px;
+    font-weight: 600;
+    color: #66776e;
+    margin-bottom: 4px;
+  }
+  .table-scroll tbody tr td input { min-width: 0; }
+  .table-scroll .summary-note { grid-column: 1 / -1; }
+  .movement-list tbody tr td:nth-child(2) { grid-row: 1; grid-column: 1; border-top: 0; background: #f5f8f6; }
+  .movement-list tbody tr td:first-child { grid-row: 1; grid-column: 2; text-align: right; padding-top: 15px; }
+  .movement-list tbody tr td.empty-table { grid-column: 1 / -1; text-align: center; }
+}
+@container (max-width: 800px) {
+  .movement-list tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .movement-list tbody tr td:nth-child(3) { grid-column: 1 / -1; padding-block: 6px; }
+}
+@container (max-width: 650px) {
+  .table-scroll tbody tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1120px) {
+  .market-add, .instrument-add-form, .fund-add-row, .market-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stock-charts { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .market-add, .instrument-add-form, .fund-add-row, .market-grid, .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .modal-backdrop { padding: 10px; }
+  .modal-card { width: 100%; min-width: 0; padding: 14px; }
+  .modal-backdrop { grid-template-columns: minmax(0, 1fr); }
+  .table-panel .panel-heading { padding: 15px 14px 0; }
+  .panel-heading > span { max-width: 100%; text-align: left; }
+  .chart-zoom label { flex-basis: 100%; }
+  .chart-labels { flex-wrap: wrap; gap: 4px; }
+  .table-total { justify-content: space-between; font-size: 13px; }
+  .table-scroll .row-actions { justify-content: flex-start; }
+  .detail-hero .action-row { gap: 8px; }
+  .period-actions select { max-width: 100%; }
+  .table-panel .table-scroll { max-height: 65dvh; }
+}
+
+.ledger-panel { margin-top: 18px; }
+.stock-movement-form { grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); }
+.detail-dialog h2, .panel-heading h3, .topbar h1 { font-family: Manrope, "Segoe UI", sans-serif; }
+
+@media (max-width: 760px) {
+  .stock-movement-form { grid-template-columns: minmax(0, 1fr); }
+  .stock-movement-form select { min-height: 42px; }
+  .stock-movement-form label { font-size: 13px; }
+  .stock-movement-form input, .stock-movement-form select { font-size: 16px; }
 }
