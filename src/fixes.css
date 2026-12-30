@@ -188,7 +188,6 @@ main {
 }
 
 .reinvestment-link span { flex: 1 1 240px; }
-.stock-movement-form input:read-only { background: #f1f5f2; }
 .movement-kind.kind-dividend {
   color: #654599;
   background: #efeafa;
@@ -886,12 +885,32 @@ body:has(.detail-dialog[open]) { overflow: hidden; }
 }
 
 .ledger-panel { margin-top: 18px; }
-.stock-movement-form { grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); }
 .detail-dialog h2, .panel-heading h3, .topbar h1 { font-family: Manrope, "Segoe UI", sans-serif; }
 
 @media (max-width: 760px) {
-  .stock-movement-form { grid-template-columns: minmax(0, 1fr); }
-  .stock-movement-form select { min-height: 42px; }
-  .stock-movement-form label { font-size: 13px; }
-  .stock-movement-form input, .stock-movement-form select { font-size: 16px; }
+}
+
+.entry-form fieldset, .entry-form .reinvestment-link {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  gap: 14px;
+}
+.entry-form label { display: grid; gap: 5px; font-size: 12px; color: #52635b; font-weight: 600; }
+.entry-form :is(input, select) { width: 100%; min-width: 0; padding: 10px 8px; font-size: 14px; }
+.entry-form :is(input:read-only, select:disabled) { background: #f1f5f2; }
+.entry-form .reinvestment-link span, .operation-preview { grid-column: 1 / -1; }
+.operation-preview { background: #eff7f3; color: #346253; padding: 14px; border-radius: 12px; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; font-size: 12px; }
+.operation-preview strong { display: block; font-size: 15px; margin-top: 5px; }
+.entry-form footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.entry-form .remove { margin-right: auto; }
+.entry-form :is(input,select):focus { outline: 2px solid #218b6d; }
+@media(max-width: 510px) {
+  .entry-form :is(input, select) { font-size: 16px; }
+  .entry-form fieldset, .entry-form .reinvestment-link { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .entry-form footer { position: sticky; bottom: -16px; padding-block: 10px; background: white; }
+  .entry-form .button { font-size: 13px; padding: 11px 9px; }
 }

@@ -38,14 +38,14 @@ async function refreshStockSnapshots(db: D1Database, changes: D1PreparedStatemen
     db.prepare(
     `UPDATE holdings
      SET units = COALESCE((
-           SELECT SUM(t.units) FROM stock_transactions t
+           SELECT SUM(t.units) FROM stock_ledger t
            JOIN periods selected ON selected.id = holdings.period_id
            WHERE t.instrument_id = holdings.instrument_id
              AND substr(t.trade_date, 1, 7) <= substr(selected.month, 1, 7)
          ), 0),
          market_value_cents = ROUND(
            COALESCE((
-             SELECT SUM(t.units) FROM stock_transactions t
+             SELECT SUM(t.units) FROM stock_ledger t
              JOIN periods selected ON selected.id = holdings.period_id
              WHERE t.instrument_id = holdings.instrument_id
                AND substr(t.trade_date, 1, 7) <= substr(selected.month, 1, 7)
@@ -58,11 +58,11 @@ async function refreshStockSnapshots(db: D1Database, changes: D1PreparedStatemen
     `UPDATE summary_snapshots
      SET stocks_cash_cents = COALESCE((
        SELECT SUM(CASE
-         WHEN t.kind = 'E' THEN ABS(t.total_cents)
-         WHEN t.kind = 'R' THEN -ABS(t.total_cents)
+         WHEN t.kind = 'E' THEN ABS(t.net_cents)
+         WHEN t.kind = 'R' THEN -ABS(t.net_cents)
          ELSE 0
        END)
-       FROM stock_transactions t
+       FROM stock_ledger t
        JOIN periods selected ON selected.id = summary_snapshots.period_id
        WHERE substr(t.trade_date, 1, 7) <= substr(selected.month, 1, 7)
      ), 0)`,
@@ -239,18 +239,25 @@ app.get("/api/stocks/returns-history", async (c) => {
   }
   const { results } = await c.env.DB.prepare(
     `SELECT p.month, COALESCE(s.stocks_cents, 0) market_value_cents,
-      (SELECT COALESCE(SUM(ABS(t.total_cents)), 0) FROM stock_transactions t
+      (SELECT COALESCE(SUM(ABS(t.net_cents)), 0) FROM stock_ledger t
        WHERE t.kind = 'A' AND substr(t.trade_date,1,7) <= substr(p.month,1,7)) contributed_cents,
-      (SELECT COALESCE(SUM(ABS(t.total_cents)), 0) FROM stock_transactions t
+      (SELECT COALESCE(SUM(ABS(t.net_cents)), 0) FROM stock_ledger t
        WHERE t.kind = 'D' AND substr(t.trade_date,1,7) <= substr(p.month,1,7)) withdrawn_cents,
       (SELECT COALESCE(SUM(d.amount_eur_cents), 0) FROM stock_dividends d
        WHERE substr(d.payment_date,1,7) <= substr(p.month,1,7)) dividends_cents,
-      (SELECT COALESCE(SUM(d.amount_eur_cents), 0) FROM stock_transactions t
+      (SELECT COALESCE(SUM(d.amount_eur_cents), 0) FROM stock_ledger t
        JOIN stock_dividends d ON d.id=t.dividend_id
        WHERE substr(t.trade_date,1,7) <= substr(p.month,1,7)) reinvested_cents
      FROM periods p
      JOIN summary_snapshots s ON s.period_id = p.id
      WHERE s.stocks_cents IS NOT NULL AND (? IS NULL OR p.month <= ?)
+       AND NOT EXISTS (
+         SELECT t.instrument_id FROM stock_ledger t
+         LEFT JOIN holdings h ON h.period_id=p.id AND h.instrument_id=t.instrument_id
+         WHERE substr(t.trade_date,1,7) <= substr(p.month,1,7)
+         GROUP BY t.instrument_id
+         HAVING ABS(SUM(t.units)) > 0.00000001 AND COALESCE(MAX(h.price_eur_minor),0) <= 0
+       )
      ORDER BY p.month`,
   ).bind(selected?.month ?? null, selected?.month ?? null).all<Record<string, unknown>>();
   return c.json({
@@ -556,7 +563,7 @@ app.get("/api/portfolio/:category", async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT i.*,
       CASE WHEN i.category = 'stocks' THEN COALESCE((
-        SELECT SUM(t.units) FROM stock_transactions t
+        SELECT SUM(t.units) FROM stock_ledger t
         WHERE t.instrument_id = i.id
           AND substr(t.trade_date, 1, 7) <= substr(selected.month, 1, 7)
       ), 0) ELSE h.units END units,
@@ -580,20 +587,24 @@ app.get("/api/stocks/overview", async (c) => {
   if (!Number.isInteger(periodId)) return c.json({ error: "Periodo no válido" }, 400);
   const { results } = await c.env.DB.prepare(
     `SELECT i.id, i.name, i.isin, i.ticker, i.reference_symbol, i.currency,
-      COALESCE(h.units, 0) units, COALESCE(h.market_value_cents, 0) market_value_cents,
+      COALESCE(SUM(t.units), 0) units, COALESCE(h.market_value_cents, 0) market_value_cents,
       h.price_eur_minor, h.quoted_at, h.is_locked,
-      COALESCE(SUM(CASE WHEN t.kind IN ('A','R') THEN ABS(t.total_cents) ELSE 0 END), 0) total_bought_cents,
-      COALESCE(SUM(CASE WHEN t.kind IN ('D','E') THEN ABS(t.total_cents) ELSE 0 END), 0) total_sold_cents,
-      COALESCE(SUM(CASE WHEN t.kind = 'A' THEN ABS(t.total_cents) ELSE 0 END), 0) external_contributed_cents,
-      COALESCE(SUM(CASE WHEN t.kind = 'D' THEN ABS(t.total_cents) ELSE 0 END), 0) external_withdrawn_cents,
-      COALESCE(SUM(CASE WHEN t.kind IN ('A','R') THEN ABS(t.total_cents) ELSE -ABS(t.total_cents) END), 0) net_invested_cents,
+      COALESCE(SUM(CASE WHEN t.kind IN ('A','R') THEN ABS(t.net_cents) ELSE 0 END), 0) total_bought_cents,
+      COALESCE(SUM(CASE WHEN t.kind IN ('D','E') THEN ABS(t.net_cents) ELSE 0 END), 0) total_sold_cents,
+      COALESCE(SUM(CASE WHEN t.kind = 'A' THEN ABS(t.net_cents) ELSE 0 END), 0) external_contributed_cents,
+      COALESCE(SUM(CASE WHEN t.kind = 'D' THEN ABS(t.net_cents) ELSE 0 END), 0) external_withdrawn_cents,
+      COALESCE(SUM(CASE WHEN t.kind IN ('A','R') THEN ABS(t.net_cents) ELSE -ABS(t.net_cents) END), 0) net_invested_cents,
       (SELECT COALESCE(SUM(d.amount_eur_cents), 0) FROM stock_dividends d
        WHERE d.instrument_id=i.id AND substr(d.payment_date,1,7) <= substr(selected.month,1,7)) total_dividends_cents,
+      COALESCE(SUM(CASE WHEN t.units>0 THEN t.fee_cents ELSE 0 END), 0) buy_fees_cents,
+      COALESCE(SUM(CASE WHEN t.units<0 THEN t.fee_cents ELSE 0 END), 0) sell_fees_cents,
+      COALESCE(SUM(CASE WHEN t.units>0 THEN t.units ELSE 0 END), 0) bought_units,
+      COALESCE(SUM(CASE WHEN t.units>0 THEN t.total_cents + COALESCE(ROUND(t.units*t.reinvestment_price*100),linked.amount_eur_cents,0) ELSE 0 END), 0) execution_cents,
       COALESCE(SUM(linked.amount_eur_cents), 0) reinvested_cents
      FROM instruments i
      LEFT JOIN holdings h ON h.instrument_id = i.id AND h.period_id = ?
      LEFT JOIN periods selected ON selected.id = ?
-     LEFT JOIN stock_transactions t ON t.instrument_id = i.id
+     LEFT JOIN stock_ledger t ON t.instrument_id = i.id
        AND substr(t.trade_date, 1, 7) <= substr(selected.month, 1, 7)
      LEFT JOIN stock_dividends linked ON linked.id=t.dividend_id
      WHERE i.category = 'stocks'
@@ -636,9 +647,10 @@ app.get("/api/stocks/transactions", async (c) => {
     `SELECT t.id, t.trade_date, t.kind, t.reinvestment, t.dividend_id,
       COALESCE(t.side, CASE WHEN t.kind IN ('A','R') THEN 'buy' ELSE 'sell' END) side,
       COALESCE(t.cash_scope, CASE WHEN t.kind IN ('A','D') THEN 'external' ELSE 'internal' END) cash_scope,
-      t.units, t.price_minor, t.price_scale, t.total_cents,
+      t.units, t.price_minor, t.price_scale, t.total_cents, t.net_cents, t.fee_cents, t.saveback, t.reinvestment_price,
+      t.reward_date, t.reward_cents, t.reward_tax_cents, t.trade_tax_cents,
       t.currency, t.fx_to_eur, t.broker, t.source, i.id instrument_id, i.name instrument_name
-     FROM stock_transactions t JOIN instruments i ON i.id = t.instrument_id
+     FROM stock_ledger t JOIN instruments i ON i.id = t.instrument_id
      WHERE (? IS NULL OR substr(t.trade_date, 1, 7) <= substr(?, 1, 7))
      ORDER BY t.trade_date DESC, t.id DESC`,
   ).bind(period?.month ?? null, period?.month ?? null).all();
@@ -650,13 +662,20 @@ const transactionSchema = z.object({
   instrumentId: z.number().int(),
   side: z.enum(["buy", "sell"]),
   cashScope: z.enum(["external", "internal"]),
+  tradeTaxCents: z.number().int().nonnegative().default(0),
+  feeCents: z.number().int().nonnegative().default(0),
+  saveback: z.boolean().default(false),
+  reinvestmentPrice: z.number().nonnegative().nullable().default(null),
   reinvestment: z.boolean().default(false),
   dividendId: z.number().int().positive().nullable().default(null),
   units: z.number().positive(),
   price: z.number().nonnegative(),
   broker: z.string().trim().max(80).nullable().optional(),
   currency: z.string().trim().toUpperCase().length(3).default("EUR"),
-}).refine(item => item.reinvestment
+}).refine(item => !item.saveback || (!item.reinvestment && item.side === "buy" && item.cashScope === "external"))
+  .refine(item => item.reinvestment || item.reinvestmentPrice === null)
+  .refine(item => item.side !== "sell" || item.feeCents + item.tradeTaxCents <= Math.round(item.units * item.price * 100))
+  .refine(item => item.reinvestment
   ? item.side === "buy" && item.cashScope === "external" && item.price === 0
   : item.dividendId === null);
 
@@ -677,14 +696,15 @@ app.post("/api/stocks/transactions", zValidator("json", transactionSchema), asyn
   const kind = stockKind(item.side, item.cashScope);
   const sign = item.side === "sell" ? -1 : 1;
   const units = Math.abs(item.units) * sign;
-  const totalCents = Math.round(units * item.price * 100);
+  const totalCents = sign * Math.round(item.units * item.price * 100);
   const inserted = await c.env.DB.prepare(
     `INSERT INTO stock_transactions
-      (trade_date, instrument_id, kind, side, cash_scope, units, price_minor, price_scale, total_cents, currency, broker, source, reinvestment, dividend_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 10000, ?, ?, ?, 'manual', ?, ?) RETURNING id`,
+      (trade_date, instrument_id, kind, side, cash_scope, units, price_minor, price_scale, total_cents, currency, broker, source, reinvestment, dividend_id, fee_cents, saveback, reinvestment_price, trade_tax_cents)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?, 'manual', ?, ?, ?, ?, ?, ?) RETURNING id`,
   ).bind(
-    item.tradeDate, item.instrumentId, kind, item.side, item.cashScope, units, Math.round(item.price * 10000),
+    item.tradeDate, item.instrumentId, kind, item.side, item.cashScope, units, Math.round(item.price * 1000000),
     totalCents, item.currency, item.broker || null, Number(item.reinvestment), item.dividendId,
+    item.feeCents, Number(item.saveback), item.reinvestmentPrice, item.tradeTaxCents,
   ).first<{ id: number }>();
   await refreshStockSnapshots(c.env.DB);
   return c.json(inserted, 201);
@@ -703,13 +723,15 @@ app.put("/api/stocks/transactions/:id", zValidator("json", transactionSchema), a
   const kind = stockKind(item.side, item.cashScope);
   const sign = item.side === "sell" ? -1 : 1;
   const units = Math.abs(item.units) * sign;
-  const totalCents = Math.round(units * item.price * 100);
+  const totalCents = sign * Math.round(item.units * item.price * 100);
   await c.env.DB.prepare(
     `UPDATE stock_transactions SET trade_date=?, instrument_id=?, kind=?, side=?, cash_scope=?, units=?, price_minor=?,
-      price_scale=10000, total_cents=?, currency=?, broker=?, source='manual', reinvestment=?, dividend_id=? WHERE id=?`,
+      price_scale=1000000, total_cents=?, currency=?, broker=?, source='manual', reinvestment=?, dividend_id=?,
+      fee_cents=?, saveback=?, reinvestment_price=?, trade_tax_cents=? WHERE id=?`,
   ).bind(
-    item.tradeDate, item.instrumentId, kind, item.side, item.cashScope, units, Math.round(item.price * 10000),
-    totalCents, item.currency, item.broker || null, Number(item.reinvestment), item.dividendId, id,
+    item.tradeDate, item.instrumentId, kind, item.side, item.cashScope, units, Math.round(item.price * 1000000),
+    totalCents, item.currency, item.broker || null, Number(item.reinvestment), item.dividendId,
+    item.feeCents, Number(item.saveback), item.reinvestmentPrice, item.tradeTaxCents, id,
   ).run();
   await refreshStockSnapshots(c.env.DB);
   return c.json({ ok: true });
@@ -731,7 +753,7 @@ app.get("/api/stocks/dividends", async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT d.*, i.name instrument_name,
       (SELECT id FROM stock_transactions WHERE dividend_id=d.id) reinvestment_id,
-      (SELECT COALESCE(SUM(t.total_cents),0) FROM stock_transactions t
+      (SELECT COALESCE(SUM(t.net_cents),0) FROM stock_ledger t
        WHERE t.instrument_id=d.instrument_id AND t.trade_date <= d.payment_date) invested_at_payment_cents
      FROM stock_dividends d JOIN instruments i ON i.id=d.instrument_id
      ORDER BY d.payment_date DESC, d.id DESC`,
@@ -740,6 +762,7 @@ app.get("/api/stocks/dividends", async (c) => {
 });
 
 const dividendSchema = z.object({
+  withholdingCents: z.number().int().nonnegative().default(0),
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), instrumentId: z.number().int(),
   amount: z.number().positive().optional(), currency: z.string().trim().toUpperCase().length(3),
   perShare: z.number().positive().optional(), fxToEur: z.number().positive().optional(),
@@ -768,7 +791,9 @@ async function dividendAmounts(db: D1Database, item: z.infer<typeof dividendSche
     if (!payload.rates?.EUR) throw new Error(`Cambio ${item.currency}/EUR no disponible`);
     fxToEur = payload.rates.EUR;
   }
-  return { amount, perShare, units, fxToEur, amountEurCents: Math.round(amount * fxToEur * 100) };
+  const amountEurCents = Math.round(amount * fxToEur * 100) - item.withholdingCents;
+  if (amountEurCents < 0) throw new Error("La retención supera el dividendo bruto");
+  return { amount, perShare, units, fxToEur, amountEurCents };
 }
 
 app.post("/api/stocks/dividends", zValidator("json", dividendSchema), async (c) => {
@@ -784,10 +809,10 @@ app.post("/api/stocks/dividends", zValidator("json", dividendSchema), async (c) 
   }
   const inserted = await c.env.DB.prepare(
     `INSERT INTO stock_dividends
-      (payment_date,instrument_id,gross_minor,amount_scale,currency,fx_to_eur,amount_eur_cents,note,source,per_share_minor,per_share_scale)
-     VALUES (?,?,?,10000,?,?,?,?,'manual',?,1000000) RETURNING id`,
+      (payment_date,instrument_id,gross_minor,amount_scale,currency,fx_to_eur,amount_eur_cents,note,source,per_share_minor,per_share_scale,withholding_cents)
+     VALUES (?,?,?,10000,?,?,?,?,'manual',?,1000000,?) RETURNING id`,
   ).bind(item.paymentDate, item.instrumentId, Math.round(calculated.amount * 10000), item.currency, calculated.fxToEur,
-    calculated.amountEurCents, item.note || null, Math.round(calculated.perShare * 1000000))
+    calculated.amountEurCents, item.note || null, Math.round(calculated.perShare * 1000000), item.withholdingCents)
     .first<{ id: number }>();
   return c.json({ ...inserted, ...calculated }, 201);
 });
@@ -813,12 +838,12 @@ app.put("/api/stocks/dividends/:id", zValidator("json", dividendSchema), async (
   }
   await c.env.DB.prepare(
     `UPDATE stock_dividends SET payment_date=?, instrument_id=?, gross_minor=?, amount_scale=10000,
-      currency=?, fx_to_eur=?, amount_eur_cents=?, note=?, source='manual', per_share_minor=?, per_share_scale=1000000
+      currency=?, fx_to_eur=?, amount_eur_cents=?, note=?, source='manual', per_share_minor=?, per_share_scale=1000000, withholding_cents=?
      WHERE id=?`,
   ).bind(
     item.paymentDate, item.instrumentId, Math.round(calculated.amount * 10000), item.currency,
     calculated.fxToEur, calculated.amountEurCents, item.note || null,
-    Math.round(calculated.perShare * 1000000), id,
+    Math.round(calculated.perShare * 1000000), item.withholdingCents, id,
   ).run();
   return c.json({ ok: true, ...calculated });
 });
@@ -973,7 +998,7 @@ app.put(
     const stockBalances = category === "stocks"
       ? await c.env.DB.prepare(
           `SELECT t.instrument_id, COALESCE(SUM(t.units), 0) units
-           FROM stock_transactions t JOIN periods selected ON selected.id = ?
+           FROM stock_ledger t JOIN periods selected ON selected.id = ?
            WHERE substr(t.trade_date, 1, 7) <= substr(selected.month, 1, 7)
            GROUP BY t.instrument_id`,
         ).bind(periodId).all<{ instrument_id: number; units: number }>()

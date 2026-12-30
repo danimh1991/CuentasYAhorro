@@ -120,3 +120,51 @@ test("Reinvertir suma unidades sin duplicar el dividendo ni cambiar el cierre an
   assert.deepEqual(after.points.map(row => row.result_cents), [1000, 1000]);
   db.close();
 });
+
+test("Los gastos se descuentan una vez en operaciones externas, internas y dividendos", async () => {
+  const { db, DB } = setup();
+  const { id } = db.prepare("SELECT id FROM instruments WHERE category='stocks' LIMIT 1").get();
+  db.exec(`
+    INSERT INTO periods (id,month) VALUES (1,'2026-11-01'),(2,'2026-12-01');
+    INSERT INTO summary_snapshots(period_id) VALUES (1),(2);
+    INSERT INTO holdings(period_id,instrument_id,price_eur_minor) VALUES (2,${id},1000000);
+  `);
+  async function call(path, body, method = body ? "POST" : "GET", expected = 200) {
+    const response = await worker.fetch(new Request("https://local.test/api/stocks/" + path, {
+      method, headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    }), { DB }, {});
+    const result = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(result));
+    return result;
+  }
+  const base = { instrumentId:id, tradeDate:"2026-11-02", units:4, price:100, feeCents:100, side:"buy", cashScope:"external" };
+  const buy = await call("transactions", base, "POST", 201);
+  await call("transactions", { ...base, feeCents:-1 }, "POST", 400);
+  await call("transactions", { ...base, feeCents:0.1 }, "POST", 400);
+  await call("transactions", { ...base, side:"sell", feeCents:40001 }, "POST", 400);
+  const dec = { ...base, tradeDate:"2026-12-02", units:1 };
+  await call("transactions", { ...dec, side:"sell" }, "POST", 201);
+  await call("transactions", { ...dec, side:"sell", cashScope:"internal" }, "POST", 201);
+  await call("transactions", { ...dec, cashScope:"internal" }, "POST", 201);
+  const dividend = { instrumentId:id, paymentDate:"2026-12-04", amount:10, currency:"EUR", withholdingCents:200 };
+  const d = await call("dividends", dividend, "POST", 201);
+  assert.equal(d.amountEurCents, 800);
+  await call("dividends/"+d.id, { ...dividend, withholdingCents:300 }, "PUT");
+  const overview = await call("overview?periodId=2");
+  const stock = overview.items.find(row => row.id === id);
+  assert.equal(stock.buy_fees_cents, 200);
+  assert.equal(stock.sell_fees_cents, 200);
+  assert.equal(stock.external_contributed_cents, 40100);
+  assert.equal(stock.external_withdrawn_cents, 9900);
+  assert.equal(stock.result_cents, 300);
+  assert.equal(overview.cashBalanceCents, -200);
+  const history = await call("returns-history?periodId=2");
+  assert.deepEqual(history.points.map(row => row.result_cents), [300]);
+  await call("transactions/"+buy.id, { ...base, feeCents:150 }, "PUT");
+  await call("transactions", { ...dec, saveback:true, units:0.1, feeCents:0 }, "POST", 201);
+  const updated = (await call("overview?periodId=2")).items.find(row => row.id===id);
+  assert.equal(updated.external_contributed_cents,40150);
+  assert.equal(updated.execution_cents,51000);
+  assert.equal(updated.result_cents,1250);
+  db.close();
+});
